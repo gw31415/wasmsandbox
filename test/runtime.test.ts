@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { createSandbox, MAX_MEMORY_PAGES, ModuleRejected } from "wasmsandbox";
+import { createSandbox, MAX_MEMORY_PAGES, MAX_MODULE_BYTES, ModuleRejected } from "wasmsandbox";
 const sandbox = createSandbox();
 const { prepare: prepareModule } = sandbox;
 
@@ -160,4 +160,19 @@ test("timeouts stop guest execution and notify pending tools; the next call succ
   assert.equal(cancelled, true);
   const ok = await sandbox.run(slow, { tools: { ask: () => 17 } });
   assert.deepEqual(JSON.parse(ok.stdout.toString()), { value: 17 });
+});
+test("checked bytes remain loadable at the module size boundary", async () => {
+  const base = wasm({ types: [[[], []]], memory: [1], funcs: [[0, []]], exports: [["_start", 0, 0], ["memory", 2, 0]] });
+  const padding = (size: number) => {
+    const bodySize = size - base.length - 5; // custom section: id and a four-byte length
+    const data = Buffer.alloc(size);
+    data.set(base);
+    data.set([0, ...u32(bodySize)], base.length);
+    return data;
+  };
+  await assert.rejects(prepareModule(padding(MAX_MODULE_BYTES)), ModuleRejected);
+  const saved = await prepareModule(padding(MAX_MODULE_BYTES - 2));
+  assert.equal(saved.bytes.length, MAX_MODULE_BYTES);
+  const reopened = await createSandbox().prepare(saved.bytes);
+  assert.equal(reopened.info.sha256, saved.info.sha256);
 });

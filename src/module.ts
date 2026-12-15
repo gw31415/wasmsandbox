@@ -36,6 +36,8 @@ export async function prepareModule(bytes: Uint8Array, hostModule: string): Prom
   if (bytes.length < 8 || bytes[0] !== 0 || bytes[1] !== 0x61 || bytes[2] !== 0x73 || bytes[3] !== 0x6d) throw new ModuleRejected("Wasmのバイナリではありません(.wasm を選んでください)");
   if (bytes[4] !== 1 || bytes[5] !== 0 || bytes[6] !== 0 || bytes[7] !== 0) throw new ModuleRejected("コアWasmモジュール(バージョン1)だけ扱えます。コンポーネントは使えません");
   const { patched, memory, producers } = rewrite(bytes);
+  // A saved command must remain valid input when it is loaded after a restart.
+  if (patched.length > MAX_MODULE_BYTES) throw new ModuleRejected("メモリ上限の設定後にモジュールのサイズ上限を超えます");
   let module: WebAssembly.Module;
   try {
     module = await WebAssembly.compile(patched);

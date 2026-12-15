@@ -12,7 +12,7 @@ test("a project chooses the ABI and sees only compatible, ready language packs",
   const calls: unknown[] = [];
   const server = createServer(async (req, res) => {
     if (req.url === "/v1/languages") return res.end(JSON.stringify({ languages: [
-      { id: "alpha", abi: ["catalog/2"], ready: true },
+      { id: "alpha", abi: ["catalog/2"], ready: true, timeoutMs: 3000 },
       { id: "beta", abi: ["other/1"], ready: true },
       { id: "gamma", abi: ["catalog/2"], ready: false },
     ] }));
@@ -21,7 +21,7 @@ test("a project chooses the ABI and sees only compatible, ready language packs",
       let body = "";
       for await (const part of req) body += part;
       calls.push(JSON.parse(body));
-      return res.end(JSON.stringify({ ok: true, wasm: "AGFzbQ==" }));
+      return res.end(JSON.stringify({ ok: true, wasm: "AGFzbQ==", sha256: "test-digest" }));
     }
     res.writeHead(404).end(JSON.stringify({ error: "no guide" }));
   });
@@ -33,11 +33,13 @@ test("a project chooses the ABI and sees only compatible, ready language packs",
   const client = new CompilerClient(socket, { abi: "catalog/2" });
   await client.refresh();
   assert.deepEqual(client.languages().map(({ id }) => id), ["alpha"]);
+  assert.equal(client.languages()[0]?.timeoutMs, 3000);
   assert.equal(await client.guide("alpha"), "build a module");
   await assert.rejects(client.guide("missing"), CompilerUnavailable);
   const files = [{ path: "main", content: "example" }];
   const result = await client.compile("alpha", files, "speed");
   assert.ok(result.ok);
+  assert.equal(result.sha256, "test-digest");
   assert.deepEqual(result.wasm, Buffer.from([0, 97, 115, 109]));
   await new CompilerClient(socket).compile("alpha", files);
   assert.deepEqual(calls, [

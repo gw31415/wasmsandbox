@@ -10,6 +10,7 @@ export interface CompilerLanguage {
   extensions: string[];
   paths: string;
   maxFiles: number;
+  timeoutMs?: number;
   libraries: string[];
   ready: boolean;
   abi?: string[];
@@ -29,7 +30,7 @@ export interface Diagnostic {
 }
 
 export type CompileOutcome =
-  | { ok: true; wasm: Buffer; log: string; durationMs: number; cached: boolean; language: string; version: string }
+  | { ok: true; wasm: Buffer; sha256?: string; log: string; durationMs: number; cached: boolean; language: string; version: string }
   | { ok: false; stage: "compile" | "link" | "limit"; diagnostics: Diagnostic[]; log: string; durationMs: number; cached: boolean; language: string; version: string };
 
 /** The service is down, busy or refused the request; the message says which. */

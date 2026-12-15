@@ -73,6 +73,13 @@ export function loadLanguage(dir: string): Language {
     if (!Array.isArray(v) || !v.every((s) => typeof s === "string")) throw new LanguageError(`${key} は文字列の配列にしてください`);
     return v as string[];
   };
+  const positive = (key: string, fallback: number, max = Number.MAX_SAFE_INTEGER): number => {
+    const value = raw[key] === undefined ? fallback : raw[key];
+    if (typeof value !== "number" || !Number.isSafeInteger(value) || value < 1 || value > max) {
+      throw new LanguageError(key + " は1以上 " + max + " 以下の整数にしてください");
+    }
+    return value;
+  };
   const id = str("id");
   if (!ID.test(id)) throw new LanguageError(`id "${id}" は英小文字・数字・- にしてください`);
   const toolchain = str("toolchain");
@@ -84,6 +91,7 @@ export function loadLanguage(dir: string): Language {
   const abi = raw.abi === undefined ? [ABI] : strings("abi");
   if (!abi.length || abi.some((id) => !id.trim() || id.includes("\0"))) throw new LanguageError("abi は空でない識別子の配列にしてください");
   const entry = strings("entry");
+  if (!entry.length || entry.some((name) => !name.trim())) throw new LanguageError("entry には入口ファイルが必要です");
   const paths = new RegExp(str("paths"));
   for (const e of entry) if (!paths.test(e)) throw new LanguageError(`entry "${e}" が paths に合いません`);
   return {
@@ -93,8 +101,8 @@ export function loadLanguage(dir: string): Language {
     entry,
     extensions: strings("extensions"),
     paths,
-    maxFiles: typeof raw.maxFiles === "number" ? raw.maxFiles : 32,
-    timeoutMs: typeof raw.timeoutMs === "number" ? raw.timeoutMs : 120_000,
+    maxFiles: positive("maxFiles", 32),
+    timeoutMs: positive("timeoutMs", 120_000, 0x7fffffff),
     env: env as Record<string, string>,
     abi,
     libraries: strings("libraries", []),

@@ -485,3 +485,12 @@ test("a project's selected entry point is part of the cache key", async () => {
   await compiler.compile(first);
   assert.deepEqual(entries, ["main.c", "main.cpp"]);
 });
+test("a language pack must advertise a usable entry and positive limits", () => {
+  const dir = mkdtempSync(join(root, "manifest-"));
+  const spec = { id: "c", name: "C", version: "1", toolchain: "c", rootfs: "base", entry: ["main.c"], extensions: [".c"], paths: "^main[.]c$" };
+  writeFileSync(join(dir, "build.sh"), "");
+  for (const invalid of [{ entry: [] }, { entry: [" "] }, { maxFiles: 0 }, { maxFiles: 1.5 }, { maxFiles: "1" }, { timeoutMs: -1 }, { timeoutMs: 0x80000000 }]) {
+    writeFileSync(join(dir, "language.json"), JSON.stringify({ ...spec, ...invalid }));
+    assert.throws(() => loadLanguage(dir), LanguageError);
+  }
+});
