@@ -4,7 +4,7 @@ import { mkdir, mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises"
 import { dirname, join } from "node:path";
 import { type Diagnostic, parseDiagnostics } from "./diagnostics.ts";
 import { isReady, type Language } from "./languages.ts";
-import type { CompileRequest } from "./request.ts";
+import { parseCompileRequest, type CompileRequest } from "./request.ts";
 import type { BoxRunner } from "./sandbox.ts";
 
 // One compile: a fresh job directory with the sources under src/, the
@@ -60,10 +60,10 @@ export class Compiler {
     this.languages = options.languages;
     this.#paths = options.paths;
     this.#box = options.box;
-    this.#concurrency = options.concurrency ?? 1;
-    this.#maxQueue = options.maxQueue ?? 8;
-    this.#cacheSize = options.cacheSize ?? 64;
-    this.#cacheBytes = options.cacheBytes ?? 64 * 1024 * 1024;
+    this.#concurrency = limit("concurrency", options.concurrency ?? 1, 1);
+    this.#maxQueue = limit("maxQueue", options.maxQueue ?? 8);
+    this.#cacheSize = limit("cacheSize", options.cacheSize ?? 64);
+    this.#cacheBytes = limit("cacheBytes", options.cacheBytes ?? 64 * 1024 * 1024);
   }
 
   ready(language: Language): boolean {
@@ -74,7 +74,9 @@ export class Compiler {
     return { running: this.#running, waiting: this.#waiting.length, compiled: this.#compiled, cached: this.#cache.size };
   }
 
-  async compile(request: CompileRequest): Promise<CompileResult> {
+  async compile(input: CompileRequest): Promise<CompileResult> {
+    // Callers of the library need the same checks and a stable copy of the files while queued.
+    const request = parseCompileRequest({ ...input, language: input.language.id }, this.languages);
     const { language } = request;
     if (!this.ready(language)) throw new NotReady(`${language.name} のツールチェーンがまだ用意されていません`);
     const key = cacheKey(request);
@@ -82,7 +84,7 @@ export class Compiler {
     if (hit) {
       this.#cache.delete(key);
       this.#cache.set(key, hit);
-      return { ...hit, cached: true, durationMs: 0 };
+      return { ...copyResult(hit), cached: true, durationMs: 0 };
     }
     await this.#slot();
     let result: CompileResult;
@@ -100,13 +102,13 @@ export class Compiler {
   /** Least recently used results go first, past either limit; modules go up to 8 MB each, so bytes are counted too. */
   #keep(key: string, result: CompileResult): void {
     const size = resultBytes(result);
-    if (size > this.#cacheBytes) return;
+    if (!this.#cacheSize || !this.#cacheBytes || size > this.#cacheBytes) return;
     const old = this.#cache.get(key);
     if (old) {
       this.#cache.delete(key);
       this.#cachedBytes -= resultBytes(old);
     }
-    this.#cache.set(key, result);
+    this.#cache.set(key, copyResult(result));
     this.#cachedBytes += size;
     while (this.#cache.size > this.#cacheSize || this.#cachedBytes > this.#cacheBytes) {
       const [oldest, dropped] = this.#cache.entries().next().value!;
@@ -138,7 +140,7 @@ export class Compiler {
             ...language.env,
             WASM_COMPILER_ABI: request.abi,
             OPTIMIZE: request.optimize,
-            ENTRY: request.files.find((f) => language.entry.includes(f.path))!.path,
+            ENTRY: entryFile(request),
           },
           command: ["/bin/sh", "/lang/build.sh"],
         },
@@ -181,13 +183,28 @@ export class Compiler {
   }
 }
 
+function limit(name: string, value: number, min = 0): number {
+  if (!Number.isSafeInteger(value) || value < min) throw new RangeError(name + " must be an integer >= " + min);
+  return value;
+}
+
+function copyResult(result: CompileResult): CompileResult {
+  return result.ok
+    ? { ...result, wasm: Buffer.from(result.wasm) }
+    : { ...result, diagnostics: result.diagnostics.map((d) => ({ ...d })) };
+}
+
+function entryFile(request: CompileRequest): string {
+  return request.files.find((f) => request.language.entry.includes(f.path))!.path;
+}
+
 function resultBytes(result: CompileResult): number {
-  return (result.ok ? result.wasm.length : 0) + result.log.length;
+  return (result.ok ? result.wasm.length : 0) + Buffer.byteLength(result.log);
 }
 
 export function cacheKey(request: CompileRequest): string {
   const files = [...request.files].sort((a, b) => (a.path < b.path ? -1 : 1)).map((f) => [f.path, f.content]);
   return createHash("sha256")
-    .update(JSON.stringify([request.language.id, request.language.version, request.language.fingerprint, request.language.toolchain, request.abi, request.optimize, files]))
+    .update(JSON.stringify([request.language.id, request.language.version, request.language.fingerprint, request.language.toolchain, request.abi, request.optimize, entryFile(request), files]))
     .digest("hex");
 }

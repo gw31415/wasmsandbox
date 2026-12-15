@@ -36,15 +36,18 @@ export type CompileOutcome =
 export class CompilerUnavailable extends Error {}
 
 const LANGUAGES_TTL_MS = 5 * 60 * 1000;
+const RETRY_MS = 5000;
 
 export class CompilerClient {
   readonly #socket: string;
   readonly #abi: string | undefined;
   readonly #timeoutMs: number;
   #languages: CompilerLanguage[] = [];
-  #fetchedAt = 0;
+  #refreshAt = 0;
+  #pending?: Promise<CompilerLanguage[]>;
 
   constructor(socket: string, { abi, timeoutMs = 240_000 }: { abi?: string; timeoutMs?: number } = {}) {
+    if (!Number.isSafeInteger(timeoutMs) || timeoutMs < 1 || timeoutMs > 0x7fffffff) throw new RangeError("Invalid timeoutMs");
     this.#abi = abi;
     this.#socket = socket;
     this.#timeoutMs = timeoutMs;
@@ -52,15 +55,28 @@ export class CompilerClient {
 
   /** Languages the service can build now; refreshed in the background, so a tool list never waits on it. */
   languages(): CompilerLanguage[] {
-    if (Date.now() - this.#fetchedAt > LANGUAGES_TTL_MS) void this.refresh().catch(() => undefined);
-    return this.#languages.filter((l) => l.ready && (!this.#abi || !l.abi || l.abi.includes(this.#abi)));
+    if (!this.#pending && Date.now() >= this.#refreshAt) void this.refresh().catch(() => undefined);
+    return structuredClone(this.#languages.filter((l) => l.ready && (!this.#abi || !l.abi || l.abi.includes(this.#abi))));
   }
 
   async refresh(): Promise<CompilerLanguage[]> {
-    this.#fetchedAt = Date.now();
-    const { body } = await this.#call("GET", "/v1/languages");
-    this.#languages = (JSON.parse(body) as { languages: CompilerLanguage[] }).languages;
-    return this.#languages;
+    this.#pending ??= this.#fetch().finally(() => { this.#pending = undefined; });
+    return structuredClone(await this.#pending);
+  }
+
+  async #fetch(): Promise<CompilerLanguage[]> {
+    try {
+      const { body } = await this.#call("GET", "/v1/languages");
+      const { languages } = JSON.parse(body) as { languages: CompilerLanguage[] };
+      if (!Array.isArray(languages)) throw new CompilerUnavailable("Invalid compiler language list");
+      this.#languages = languages;
+      this.#refreshAt = Date.now() + LANGUAGES_TTL_MS;
+      return languages;
+    } catch (error) {
+      // Startup races should not leave a healthy compiler invisible for the full cache TTL.
+      this.#refreshAt = Date.now() + RETRY_MS;
+      throw error;
+    }
   }
 
   async guide(language: string): Promise<string> {
@@ -70,8 +86,9 @@ export class CompilerClient {
 
   async compile(language: string, files: SourceFile[], optimize: "size" | "speed" = "size"): Promise<CompileOutcome> {
     const { body } = await this.#call("POST", "/v1/compile", { language, files, optimize, abi: this.#abi });
-    const res = JSON.parse(body) as CompileOutcome & { wasm?: string };
-    return res.ok ? { ...res, wasm: Buffer.from(res.wasm as unknown as string, "base64") } : res;
+    type Success = Omit<Extract<CompileOutcome, { ok: true }>, "wasm"> & { wasm: string };
+    const res = JSON.parse(body) as Success | Extract<CompileOutcome, { ok: false }>;
+    return res.ok ? { ...res, wasm: Buffer.from(res.wasm, "base64") } : res;
   }
 
   #call(method: string, path: string, payload?: unknown): Promise<{ status: number; body: string }> {

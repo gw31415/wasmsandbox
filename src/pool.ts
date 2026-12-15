@@ -1,4 +1,5 @@
 import { MessageChannel, Worker } from "node:worker_threads";
+import type { GuestModule } from "./module.ts";
 import type { WorkerInput, WorkerMessage } from "./worker.ts";
 
 export const MAX_STDOUT = 4 * 1024 * 1024;
@@ -14,7 +15,7 @@ export interface Execution {
 }
 
 interface Task {
-  module: WebAssembly.Module;
+  module: GuestModule;
   hostModule: string;
   stdin: Uint8Array;
   host: (request: string) => Promise<string>;

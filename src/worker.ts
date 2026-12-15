@@ -2,6 +2,7 @@ import { randomFillSync } from "node:crypto";
 import { parentPort, receiveMessageOnPort } from "node:worker_threads";
 import type { MessagePort } from "node:worker_threads";
 import { errorMessage } from "./errors.ts";
+import type { GuestModule } from "./module.ts";
 
 // Runs Wasm modules, one at a time, in a thread of its own; each run gets a
 // fresh instance, so runs share nothing but the thread. The module sees a minimal WASI
@@ -12,7 +13,7 @@ import { errorMessage } from "./errors.ts";
 // synchronous function. The main thread kills this thread when time runs out.
 
 export interface WorkerInput {
-  module: WebAssembly.Module;
+  module: GuestModule;
   hostModule: string;
   stdin: Uint8Array;
   port: MessagePort;

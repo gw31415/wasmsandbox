@@ -45,3 +45,30 @@ test("a project chooses the ABI and sees only compatible, ready language packs",
     { language: "alpha", files, optimize: "size" },
   ]);
 });
+test("one background request is shared and a transient startup failure retries promptly", { timeout: 5000 }, async (t) => {
+  t.mock.timers.enable({ apis: ["Date"], now: 123 });
+  const dir = mkdtempSync(join(tmpdir(), "wasmsandbox-"));
+  const socket = join(dir, "compiler.sock");
+  let requests = 0;
+  const server = createServer((_, res) => {
+    if (++requests === 1) return res.writeHead(503).end("starting");
+    return res.end(JSON.stringify({ languages: [{ id: "ok", ready: true, abi: ["demo/1"] }] }));
+  });
+  t.after(async () => {
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+    rmSync(dir, { recursive: true, force: true });
+  });
+  await new Promise<void>((resolve, reject) => server.once("error", reject).listen(socket, resolve));
+  const client = new CompilerClient(socket);
+  await assert.rejects(Promise.all([client.refresh(), client.refresh()]), CompilerUnavailable);
+  assert.equal(requests, 1);
+  assert.deepEqual(client.languages(), []);
+  t.mock.timers.tick(5001);
+  const seen = new Promise<void>((resolve) => { server.once("request", () => resolve()); });
+  assert.deepEqual(client.languages(), []);
+  await seen;
+  const result = await client.refresh();
+  assert.equal(requests, 2);
+  result[0]!.id = "changed";
+  assert.equal(client.languages()[0]!.id, "ok");
+});

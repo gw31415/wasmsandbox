@@ -81,56 +81,76 @@ async function serve(): Promise<void> {
   process.on("SIGINT", stop);
 }
 
-/** Runs a language's setup.sh (network) and then its prewarm.sh in a box (no network), and swaps the result in. */
+// Neighbouring names such as sdk.old and sdk.new can be independent packs.
+// Create a private directory on the destination filesystem for both sides of the swap.
+async function replaceDirectory(final: string, build: (next: string) => void | Promise<void>): Promise<void> {
+  const parent = dirname(final);
+  mkdirSync(parent, { recursive: true });
+  const work = mkdtempSync(join(parent, ".install-"));
+  const next = join(work, "next");
+  const previous = join(work, "previous");
+  let restoring = false;
+  try {
+    await build(next);
+    if (existsSync(final)) {
+      renameSync(final, previous);
+      restoring = true;
+    }
+    try {
+      renameSync(next, final);
+      restoring = false;
+    } catch (error) {
+      if (restoring) {
+        renameSync(previous, final);
+        restoring = false;
+      }
+      throw error;
+    }
+  } finally {
+    // Never delete the only copy if restoring it also failed.
+    if (!restoring) rmSync(work, { recursive: true, force: true });
+  }
+}
+
 async function setup(id: string): Promise<void> {
   const language = loadLanguages(LANGUAGES, log).get(id) ?? die(`言語 ${id} はありません`);
   const final = join(PATHS.toolchains, language.toolchain);
-  const staging = `${final}.new`;
-  rmSync(staging, { recursive: true, force: true });
-  mkdirSync(staging, { recursive: true });
   const arch = process.arch === "arm64" ? "aarch64" : process.arch === "x64" ? "x86_64" : die(`${process.arch} には対応していません`);
-  const sh = spawnSync("/bin/sh", [join(language.dir, "setup.sh")], { stdio: "inherit", env: { ...process.env, DEST: staging, LANG_DIR: language.dir, ARCH: arch } });
-  if (sh.status !== 0) die(`${id} の setup.sh が失敗しました`);
-  const prewarm = join(language.dir, "prewarm.sh");
-  if (existsSync(prewarm)) {
-    if (!existsSync(join(PATHS.rootfs, language.rootfs, ".ready"))) die(`rootfs ${language.rootfs} がありません。先に rootfs ${language.rootfs} を作ってください`);
-    const work = mkdtempSync(join(PATHS.toolchains, ".prewarm-"));
-    const box = bubblewrap(sandboxOptions());
-    const outcome = await box(
-      { rootfs: join(PATHS.rootfs, language.rootfs), toolchain: staging, language: language.dir, work, env: language.env, command: ["/bin/sh", "/lang/prewarm.sh"], writableToolchain: true },
-      30 * 60 * 1000,
-    );
-    rmSync(work, { recursive: true, force: true });
-    console.log(outcome.output);
-    if (outcome.exitCode !== 0) die(`${id} の prewarm.sh が失敗しました`);
-  }
-  writeFileSync(join(staging, ".ready"), `${JSON.stringify({ language: id, version: language.version, at: new Date().toISOString() })}\n`);
-  if (existsSync(final)) renameSync(final, `${final}.old`);
-  renameSync(staging, final);
-  rmSync(`${final}.old`, { recursive: true, force: true });
+  await replaceDirectory(final, async (staging) => {
+    mkdirSync(staging);
+    const sh = spawnSync("/bin/sh", [join(language.dir, "setup.sh")], { stdio: "inherit", env: { ...process.env, DEST: staging, LANG_DIR: language.dir, ARCH: arch } });
+    if (sh.status !== 0) throw new Error(`${id} の setup.sh が失敗しました`);
+    const prewarm = join(language.dir, "prewarm.sh");
+    if (existsSync(prewarm)) {
+      if (!existsSync(join(PATHS.rootfs, language.rootfs, ".ready"))) throw new Error(`rootfs ${language.rootfs} がありません。先に rootfs ${language.rootfs} を作ってください`);
+      const work = mkdtempSync(join(dirname(staging), "prewarm-"));
+      const box = bubblewrap(sandboxOptions());
+      const outcome = await box(
+        { rootfs: join(PATHS.rootfs, language.rootfs), toolchain: staging, language: language.dir, work, env: language.env, command: ["/bin/sh", "/lang/prewarm.sh"], writableToolchain: true },
+        30 * 60 * 1000,
+      );
+      console.log(outcome.output);
+      if (outcome.exitCode !== 0) throw new Error(`${id} の prewarm.sh が失敗しました`);
+    }
+    writeFileSync(join(staging, ".ready"), `${JSON.stringify({ language: id, version: language.version, at: new Date().toISOString() })}\n`);
+  });
   log(`${id} を用意しました: ${final}`);
 }
 
-function rootfs(name: string): void {
+async function rootfs(name: string): Promise<void> {
   if (!/^[a-z0-9-]+$/.test(name)) die("rootfs の名前が不正です");
   const script = join(ROOTFS_SCRIPTS, `${name}.sh`);
   if (!existsSync(script)) die(`${script} がありません`);
   const final = join(PATHS.rootfs, name);
-  const staging = `${final}.new`;
-  rmSync(staging, { recursive: true, force: true });
-  mkdirSync(dirname(staging), { recursive: true });
-  const sh = spawnSync("/bin/sh", [script], { stdio: "inherit", env: { ...process.env, DEST: staging } });
-  if (sh.status !== 0) die(`${name} の作成に失敗しました`);
-  // Mount points for the box: the root is read-only, so they must already be there.
-  for (const dir of ["toolchain", "lang", "work"]) mkdirSync(join(staging, dir), { recursive: true });
-  writeFileSync(join(staging, ".ready"), `${new Date().toISOString()}\n`);
-  if (existsSync(final)) renameSync(final, `${final}.old`);
-  renameSync(staging, final);
-  rmSync(`${final}.old`, { recursive: true, force: true });
+  await replaceDirectory(final, (staging) => {
+    const sh = spawnSync("/bin/sh", [script], { stdio: "inherit", env: { ...process.env, DEST: staging } });
+    if (sh.status !== 0) throw new Error(`${name} の作成に失敗しました`);
+    for (const dir of ["toolchain", "lang", "work"]) mkdirSync(join(staging, dir), { recursive: true });
+    writeFileSync(join(staging, ".ready"), `${new Date().toISOString()}\n`);
+  });
   log(`rootfs ${name} を作りました: ${final}`);
 }
 
-/** Probes from inside a box: what it can see and reach. Exits non-zero when something leaks. */
 async function selftest(): Promise<void> {
   const base = join(PATHS.rootfs, "base");
   if (!existsSync(join(base, ".ready"))) die("rootfs base がありません");
@@ -191,9 +211,13 @@ function readTree(dir: string, prefix = ""): Array<{ path: string; content: stri
 }
 
 const [command, arg] = process.argv.slice(2);
-if (!command || command === "--help" || command === "-h") console.log("wasmsandbox-compiler serve | setup <language> | rootfs [name] | selftest");
-else if (command === "serve") await serve();
-else if (command === "setup") await setup(arg ?? die("言語を指定してください"));
-else if (command === "rootfs") rootfs(arg ?? "base");
-else if (command === "selftest") await selftest();
-else die(`知らないコマンド: ${command}`);
+try {
+  if (!command || command === "--help" || command === "-h") console.log("wasmsandbox-compiler serve | setup <language> | rootfs [name] | selftest");
+  else if (command === "serve") await serve();
+  else if (command === "setup") await setup(arg ?? die("言語を指定してください"));
+  else if (command === "rootfs") await rootfs(arg ?? "base");
+  else if (command === "selftest") await selftest();
+  else die(`知らないコマンド: ${command}`);
+} catch (error) {
+  die(error instanceof Error ? error.message : String(error));
+}

@@ -1,8 +1,8 @@
 import { errorMessage } from "./errors.ts";
-import { prepareModule, ModuleRejected, WASI_MODULE } from "./module.ts";
+import { prepareModule, ModuleRejected, WASI_MODULE, type GuestModule } from "./module.ts";
 import { execute, type Execution } from "./pool.ts";
 
-export { ModuleRejected, MAX_MEMORY_PAGES, MAX_MODULE_BYTES, type ModuleInfo } from "./module.ts";
+export { ModuleRejected, MAX_MEMORY_PAGES, MAX_MODULE_BYTES, type GuestModule, type ModuleInfo } from "./module.ts";
 export { warmWorkers, idleWorkers, MAX_STDOUT, type Execution } from "./pool.ts";
 export type { CompilerLanguage, SourceFile, Diagnostic, CompileOutcome } from "./client.ts";
 
@@ -20,7 +20,7 @@ export interface ToolContext {
   /** Aborted on timeout or once the handler returns. Pass to cancellable host operations. */
   readonly signal: AbortSignal;
   /** A single level of guest composition, in the current slot and within its deadline. */
-  run(module: WebAssembly.Module, options?: RunOptions): Promise<Execution>;
+  run(module: GuestModule, options?: RunOptions): Promise<Execution>;
 }
 
 export type Tool = (request: Readonly<Record<string, unknown>>, context: ToolContext) => unknown | Promise<unknown>;
@@ -28,15 +28,15 @@ export type Tools = Readonly<Record<string, Tool>>;
 
 export interface Sandbox {
   prepare(bytes: Uint8Array): Promise<PreparedModule>;
-  run(module: WebAssembly.Module, options?: RunOptions): Promise<Execution>;
+  run(module: GuestModule, options?: RunOptions): Promise<Execution>;
 }
 
 export function createSandbox({ hostModule = "wasmsandbox" }: { hostModule?: string } = {}): Sandbox {
   if (!hostModule.trim() || hostModule === WASI_MODULE) throw new TypeError("Choose a distinct host import module");
   // A raw WebAssembly.Module does not carry proof that memory was capped or its imports checked.
-  const accepted = new WeakSet<WebAssembly.Module>();
+  const accepted = new WeakSet<GuestModule>();
 
-  async function run(module: WebAssembly.Module, options: RunOptions = {}, parent?: { deadline: number; signal: AbortSignal }): Promise<Execution> {
+  async function run(module: GuestModule, options: RunOptions = {}, parent?: { deadline: number; signal: AbortSignal }): Promise<Execution> {
     if (!accepted.has(module)) throw new ModuleRejected("Use the module returned by this sandbox's prepare()");
     const limit = options.wallTimeMs ?? (parent ? undefined : 5000);
     if (limit !== undefined && (!Number.isSafeInteger(limit) || limit < 1 || limit > 0x7fffffff)) {

@@ -32,7 +32,7 @@
   "scripts": {
     "build": "tsc -p tsconfig.build.json",
     "prepare": "npm run build",
-    "check": "npm run build && tsc --noEmit",
+    "check": "npm run build && tsc --noEmit && tsc --ignoreConfig --target es2023 --module nodenext --strict --types node --noEmit --lib es2023 test/consumer.ts",
     "test": "npm run build && node --test \"test/**/*.test.ts\" \"compiler/test/**/*.test.ts\""
   },
   "devDependencies": {

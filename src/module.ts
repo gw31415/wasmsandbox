@@ -12,6 +12,11 @@ export const MAX_MODULE_BYTES = 8 * 1024 * 1024;
 export const MAX_MEMORY_PAGES = 1024;
 export const WASI_MODULE = "wasi_snapshot_preview1";
 
+// Node-only consumers often disable lib.dom, where TypeScript declares WebAssembly.
+// Keep the native type when available without adding browser globals to their project.
+declare const opaqueModule: unique symbol;
+export type GuestModule = typeof globalThis extends { WebAssembly: { Module: { prototype: infer M extends object } } }
+  ? M : { readonly [opaqueModule]: true };
 
 export interface ModuleInfo {
   sha256: string;
@@ -26,7 +31,7 @@ export interface ModuleInfo {
 export class ModuleRejected extends Error {}
 
 /** Checks the module and returns the bytes to keep (memory capped) and what it is. */
-export async function prepareModule(bytes: Uint8Array, hostModule: string) {
+export async function prepareModule(bytes: Uint8Array, hostModule: string): Promise<{ module: GuestModule; bytes: Buffer; info: ModuleInfo }> {
   if (bytes.length > MAX_MODULE_BYTES) throw new ModuleRejected(`モジュールは${MAX_MODULE_BYTES / 1024 / 1024}MBまでです`);
   if (bytes.length < 8 || bytes[0] !== 0 || bytes[1] !== 0x61 || bytes[2] !== 0x73 || bytes[3] !== 0x6d) throw new ModuleRejected("Wasmのバイナリではありません(.wasm を選んでください)");
   if (bytes[4] !== 1 || bytes[5] !== 0 || bytes[6] !== 0 || bytes[7] !== 0) throw new ModuleRejected("コアWasmモジュール(バージョン1)だけ扱えます。コンポーネントは使えません");
@@ -58,7 +63,7 @@ export async function prepareModule(bytes: Uint8Array, hostModule: string) {
       producers,
       imports: imports.map((i) => `${i.module}.${i.name}`),
       memory,
-    } satisfies ModuleInfo,
+    },
   };
 }
 

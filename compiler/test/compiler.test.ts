@@ -1,7 +1,7 @@
 import { after, test } from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { readFile, writeFile } from "node:fs/promises";
 import { request } from "node:http";
 import { tmpdir } from "node:os";
@@ -414,4 +414,74 @@ test("a language's own files key the cache", () => {
   const a = loadLanguage(join(LANGUAGES, "rust"));
   const b = loadLanguage(join(LANGUAGES, "go"));
   assert.notEqual(a.fingerprint, b.fingerprint);
+});
+test("setup preserves adjacent toolchains and a working installation when rebuilding fails", () => {
+  const home = mkdtempSync(join(root, "install-"));
+  const packs = join(home, "packs");
+  const pack = join(packs, "c");
+  mkdirSync(pack, { recursive: true });
+  writeFileSync(join(pack, "language.json"), JSON.stringify({
+    id: "c", name: "C", version: "1", toolchain: "sdk", rootfs: "base", entry: ["main.c"], extensions: [".c"], paths: "^main[.]c$",
+  }));
+  writeFileSync(join(pack, "build.sh"), "");
+  const install = (body: string) => {
+    writeFileSync(join(pack, "setup.sh"), body);
+    return execFileSync(process.execPath, [join(import.meta.dirname, "../src/main" + extname(import.meta.filename)), "setup", "c"], {
+      stdio: "pipe", env: { WASM_COMPILER_HOME: home, WASM_COMPILER_LANGUAGES: packs, PATH: "/usr/bin:/bin" },
+    });
+  };
+  for (const name of ["sdk", "sdk.old", "sdk.new"]) {
+    const target = join(home, "toolchains", name);
+    mkdirSync(target, { recursive: true });
+    writeFileSync(join(target, "marker"), name);
+  }
+  install('printf ready > "$DEST/marker"');
+  assert.throws(() => install('printf incomplete > "$DEST/marker"; exit 1'), /setup[.]sh/);
+  assert.equal(readFileSync(join(home, "toolchains", "sdk", "marker"), "utf8"), "ready");
+  for (const name of ["sdk.old", "sdk.new"]) {
+    assert.equal(readFileSync(join(home, "toolchains", name, "marker"), "utf8"), name);
+  }
+  assert.deepEqual(readdirSync(join(home, "toolchains")).sort(), ["sdk", "sdk.new", "sdk.old"]);
+});
+test("configured limits must allow progress, but queuing and caching can be disabled", () => {
+  const options = { paths: { jobs: root, rootfs: root, toolchains: root }, languages: loadLanguages(LANGUAGES), box: async () => assert.fail("no build") };
+  for (const invalid of [{ concurrency: 0 }, { concurrency: 1.5 }, { maxQueue: -1 }, { cacheSize: NaN }, { cacheBytes: Infinity }]) {
+    assert.throws(() => new Compiler({ ...options, ...invalid }), RangeError);
+  }
+  assert.doesNotThrow(() => new Compiler({ ...options, maxQueue: 0, cacheSize: 0, cacheBytes: 0 }));
+});
+
+test("neither returned modules nor diagnostics can mutate other callers' cached results", async () => {
+  const { compiler, languages } = setup(async (spec) => {
+    const bad = (await readFile(join(spec.work, "src", "main.c"), "utf8")) === "bad";
+    if (!bad) await writeFile(join(spec.work, "out", "module.wasm"), WASM);
+    return { exitCode: bad ? 1 : 0, signal: null, timedOut: false, output: bad ? "main.c:1:2: error: typo" : "", truncated: false };
+  });
+  for (let i = 0; i < 3; i++) {
+    const ok = await compiler.compile(compileC(languages));
+    const bad = await compiler.compile(compileC(languages, "bad"));
+    assert.ok(ok.ok && !bad.ok);
+    assert.equal(ok.cached, i > 0);
+    assert.equal(bad.cached, i > 0);
+    assert.deepEqual(ok.wasm, WASM);
+    assert.equal(bad.diagnostics[0]?.message, "typo");
+    ok.wasm.fill(1);
+    bad.diagnostics[0]!.message = "changed";
+  }
+});
+
+test("a project's selected entry point is part of the cache key", async () => {
+  const entries: string[] = [];
+  const { compiler, languages } = setup(async (spec) => {
+    entries.push(spec.env.ENTRY!);
+    await writeFile(join(spec.work, "out", "module.wasm"), WASM);
+    return { exitCode: 0, signal: null, timedOut: false, output: "", truncated: false };
+  });
+  const files = [{ path: "main.c", content: "" }, { path: "main.cpp", content: "" }];
+  const first = parseCompileRequest({ language: "c", files }, languages);
+  const run = compiler.compile(first);
+  first.files.reverse();
+  await run;
+  await compiler.compile(first);
+  assert.deepEqual(entries, ["main.c", "main.cpp"]);
 });
