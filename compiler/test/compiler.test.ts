@@ -80,14 +80,14 @@ test("the CLI uses external language packs and rootfs scripts independent of its
   const home = mkdtempSync(join(root, "install-"));
   const scripts = join(home, "root scripts");
   mkdirSync(scripts);
-  writeFileSync(join(scripts, "custom.sh"), 'set -eu\nmkdir -p "$DEST"\nprintf ready > "$DEST/marker"\n');
+  writeFileSync(join(scripts, "Debian-13.1.sh"), 'set -eu\nmkdir -p "$DEST"\nprintf ready > "$DEST/marker"\n');
   const entry = join(import.meta.dirname, "../src/main" + extname(import.meta.filename));
   const runCli = (...args: string[]) => execFileSync(process.execPath, [entry, ...args], {
     cwd: home,
     env: { WASM_COMPILER_HOME: home, WASM_COMPILER_LANGUAGES: LANGUAGES, WASM_COMPILER_ROOTFS_SCRIPTS: scripts, PATH: "/usr/bin:/bin" },
   });
-  runCli("rootfs", "custom");
-  assert.equal(await readFile(join(home, "rootfs", "custom", "marker"), "utf8"), "ready");
+  runCli("rootfs", "Debian-13.1");
+  assert.equal(await readFile(join(home, "rootfs", "Debian-13.1", "marker"), "utf8"), "ready");
   runCli("setup", "go");
   assert.equal(await readFile(join(home, "toolchains", "test-toolchain", "marker"), "utf8"), join(LANGUAGES, "go"));
 });
@@ -489,8 +489,23 @@ test("a language pack must advertise a usable entry and positive limits", () => 
   const dir = mkdtempSync(join(root, "manifest-"));
   const spec = { id: "c", name: "C", version: "1", toolchain: "c", rootfs: "base", entry: ["main.c"], extensions: [".c"], paths: "^main[.]c$" };
   writeFileSync(join(dir, "build.sh"), "");
-  for (const invalid of [{ entry: [] }, { entry: [" "] }, { maxFiles: 0 }, { maxFiles: 1.5 }, { maxFiles: "1" }, { timeoutMs: -1 }, { timeoutMs: 0x80000000 }]) {
+  for (const invalid of [{ entry: [] }, { entry: [" "] }, { entry: ["my file.c"], paths: ".*" }, { maxFiles: 0 }, { maxFiles: 1.5 }, { maxFiles: "1" }, { timeoutMs: -1 }, { timeoutMs: 0x80000000 }]) {
     writeFileSync(join(dir, "language.json"), JSON.stringify({ ...spec, ...invalid }));
     assert.throws(() => loadLanguage(dir), LanguageError);
   }
+});
+
+test("the CLI looks for each project's actual root filesystem, not a hard-coded base", () => {
+  const home = mkdtempSync(join(root, "roots-"));
+  const dir = join(home, "languages", "c");
+  mkdirSync(dir, { recursive: true });
+  const pack = JSON.parse(readFileSync(join(LANGUAGES, "c", "language.json"), "utf8"));
+  writeFileSync(join(dir, "language.json"), JSON.stringify({ ...pack, rootfs: "Debian-13.1" }));
+  writeFileSync(join(dir, "build.sh"), "");
+  const cli = join(import.meta.dirname, "../src/main" + extname(import.meta.filename));
+  assert.throws(() => execFileSync(process.execPath, [cli, "selftest"], {
+    cwd: home,
+    env: { WASM_COMPILER_HOME: home, WASM_COMPILER_LANGUAGES: join(home, "languages"), WASM_COMPILER_JOBS: join(home, "jobs") },
+    stdio: "pipe",
+  }), /rootfs がありません: Debian-13[.]1/);
 });

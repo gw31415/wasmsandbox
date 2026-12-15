@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
 import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
 import { join, relative } from "node:path";
+import { safePath } from "./request.ts";
 
 // A language is one directory under languages/: language.json says what it
 // accepts and which toolchain and root filesystem it builds in, build.sh is
@@ -41,7 +42,7 @@ export interface Language {
 export class LanguageError extends Error {}
 
 const ID = /^[a-z][a-z0-9-]{0,31}$/;
-const DIR_NAME = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/;
+export const DIR_NAME = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/;
 
 /** Reads every language directory under `root`; a broken one is reported and left out. */
 export function loadLanguages(root: string, warn: (message: string) => void = () => {}): Map<string, Language> {
@@ -93,7 +94,7 @@ export function loadLanguage(dir: string): Language {
   const entry = strings("entry");
   if (!entry.length || entry.some((name) => !name.trim())) throw new LanguageError("entry には入口ファイルが必要です");
   const paths = new RegExp(str("paths"));
-  for (const e of entry) if (!paths.test(e)) throw new LanguageError(`entry "${e}" が paths に合いません`);
+  for (const e of entry) if (!safePath(e) || !paths.test(e)) throw new LanguageError(`entry "${e}" はソースのパスとして使えません`);
   return {
     id,
     name: str("name"),

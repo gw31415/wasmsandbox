@@ -3,7 +3,7 @@ import { spawnSync } from "node:child_process";
 import { chmodSync, chownSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { Compiler } from "./compiler.ts";
-import { loadLanguages } from "./languages.ts";
+import { DIR_NAME, loadLanguages } from "./languages.ts";
 import { parseCompileRequest } from "./request.ts";
 import { bubblewrap, type SandboxOptions } from "./sandbox.ts";
 import { seccompFilter } from "./seccomp.ts";
@@ -138,7 +138,7 @@ async function setup(id: string): Promise<void> {
 }
 
 async function rootfs(name: string): Promise<void> {
-  if (!/^[a-z0-9-]+$/.test(name)) die("rootfs の名前が不正です");
+  if (!DIR_NAME.test(name)) die("rootfs の名前が不正です");
   const script = join(ROOTFS_SCRIPTS, `${name}.sh`);
   if (!existsSync(script)) die(`${script} がありません`);
   const final = join(PATHS.rootfs, name);
@@ -151,9 +151,9 @@ async function rootfs(name: string): Promise<void> {
   log(`rootfs ${name} を作りました: ${final}`);
 }
 
-async function selftest(): Promise<void> {
-  const base = join(PATHS.rootfs, "base");
-  if (!existsSync(join(base, ".ready"))) die("rootfs base がありません");
+async function checkRootfs(name: string): Promise<void> {
+  const base = join(PATHS.rootfs, name);
+  log(`rootfs ${name} を確認します`);
   mkdirSync(PATHS.jobs, { recursive: true });
   const empty = mkdtempSync(join(PATHS.jobs, "selftest-"));
   const work = mkdtempSync(join(PATHS.jobs, "selftest-work-"));
@@ -178,9 +178,17 @@ async function selftest(): Promise<void> {
   if (!(Number(got.procs) <= 10)) bad.push(["procs", "10以下"]);
   if (outcome.exitCode !== 0 || bad.length) die(`箱の確認に失敗: ${bad.map(([k, v]) => `${k} は ${v} のはずが ${got[k] ?? "(なし)"}`).join("、") || `終了コード ${outcome.exitCode}`}`);
   log("箱の確認: ネットワークなし・ホストは見えない・書けるのは /work と /tmp だけ");
+}
+
+async function selftest(): Promise<void> {
+  const languages = loadLanguages(LANGUAGES, log);
+  const names = new Set([...languages.values()].map((language) => language.rootfs));
+  if (!names.size) names.add("base");
+  const installed = [...names].filter((name) => existsSync(join(PATHS.rootfs, name, ".ready")));
+  if (!installed.length) die(`rootfs がありません: ${[...names].join("、")}`);
+  for (const name of installed) await checkRootfs(name);
 
   // Each set-up language builds its tests/ok and fails on its tests/bad with a located error.
-  const languages = loadLanguages(LANGUAGES, log);
   const compiler = new Compiler({ languages, paths: PATHS, box: bubblewrap(sandboxOptions()) });
   let failed = false;
   for (const language of languages.values()) {

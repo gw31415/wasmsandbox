@@ -48,6 +48,10 @@ WASM_COMPILER_SOCKET=/run/catalog-compiler/compiler.sock node examples/catalog/r
 | `guide.md`（任意） | 利用者向けの書き方。コンパイラの依存や権限ではない |
 | `tests/ok`・`tests/bad`（任意） | CLI の `selftest` がビルドする正常例・エラー例 |
 
+`entry` は `paths` と実際のリクエストの両方で扱える相対パスにします。各区切りの先頭は英数字か `_`、それ以降は英数字・`_`・`-`・`.`、全体で 200 文字までです。
+`rootfs` と `toolchain` は英数字で始め、英数字・`_`・`-`・`.` で 64 文字まで指定できます。
+`selftest` は読み込んだ言語パックが参照する設置済みの rootfs を名前ごとに一度だけ確認します。言語パックがまだない場合だけ `base` を使います。
+
 ルートファイルシステムの構築スクリプトは `WASM_COMPILER_ROOTFS_SCRIPTS/<name>.sh` で置き換えられます。GUI や bot の設定を読み込む必要はありません。
 
 ## Unix API
