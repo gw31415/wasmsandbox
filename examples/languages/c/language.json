@@ -1,0 +1,13 @@
+{
+  "id": "c",
+  "name": "C",
+  "version": "1",
+  "toolchain": "wasi-sdk-25",
+  "rootfs": "base",
+  "abi": ["catalog/1"],
+  "entry": ["main.c"],
+  "extensions": [".c"],
+  "paths": "^main\\.c$",
+  "maxFiles": 1,
+  "timeoutMs": 60000
+}
