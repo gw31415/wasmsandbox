@@ -3,13 +3,8 @@
 // point at the line without reading the whole log. Go leaves out the severity;
 // those are errors.
 
-export interface Diagnostic {
-  file: string;
-  line: number;
-  col: number;
-  severity: "error" | "warning" | "note";
-  message: string;
-}
+import type { Diagnostic } from "../../src/protocol.ts";
+export type { Diagnostic } from "../../src/protocol.ts";
 
 const MAX_DIAGNOSTICS = 50;
 const LINE = /^(?:\.\/|\/work\/src\/)?([A-Za-z0-9_][\w./-]*\.[A-Za-z0-9]+):(\d+):(\d+):\s+(?:(fatal error|error|warning|note)(?:\[[\w-]+\])?:\s+)?(.+)$/;

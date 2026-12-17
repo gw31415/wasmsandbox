@@ -1,40 +1,45 @@
 import { request } from "node:http";
+import { isCompileReply, type CompilerLanguage, type CompileOutcome, type CompilePayload, type ErrorCode, type LanguageList, type SourceFile } from "./protocol.ts";
 
-// The wire API is versioned independently of a project’s guest ABI.
-
-export interface CompilerLanguage {
-  id: string;
-  name: string;
-  version: string;
-  entry: string[];
-  extensions: string[];
-  paths: string;
-  maxFiles: number;
-  timeoutMs?: number;
-  libraries: string[];
-  ready: boolean;
-  abi?: string[];
-}
-
-export interface SourceFile {
-  path: string;
-  content: string;
-}
-
-export interface Diagnostic {
-  file: string;
-  line: number;
-  col: number;
-  severity: "error" | "warning" | "note";
-  message: string;
-}
-
-export type CompileOutcome =
-  | { ok: true; wasm: Buffer; sha256?: string; log: string; durationMs: number; cached: boolean; language: string; version: string }
-  | { ok: false; stage: "compile" | "link" | "limit"; diagnostics: Diagnostic[]; log: string; durationMs: number; cached: boolean; language: string; version: string };
+export type { CompilerLanguage, SourceFile, Diagnostic, CompileOutcome, ErrorCode } from "./protocol.ts";
 
 /** The service is down, busy or refused the request; the message says which. */
 export class CompilerUnavailable extends Error {}
+export class CompilerBadRequest extends CompilerUnavailable {}
+export class CompilerTooLarge extends CompilerUnavailable {}
+export class CompilerUnknownLanguage extends CompilerUnavailable {}
+export class CompilerUnknownApi extends CompilerUnavailable {}
+export class CompilerBusy extends CompilerUnavailable {}
+export class CompilerNotReady extends CompilerUnavailable {}
+export class CompilerSandboxFailed extends CompilerUnavailable {}
+export class CompilerInternal extends CompilerUnavailable {}
+
+const errors = {
+  bad_request: CompilerBadRequest,
+  too_large: CompilerTooLarge,
+  unknown_language: CompilerUnknownLanguage,
+  unknown_api: CompilerUnknownApi,
+  busy: CompilerBusy,
+  not_ready: CompilerNotReady,
+  sandbox_failed: CompilerSandboxFailed,
+  internal: CompilerInternal,
+} satisfies Record<ErrorCode, typeof CompilerUnavailable>;
+
+function parseBody(body: string): unknown {
+  try {
+    return JSON.parse(body);
+  } catch {
+    return undefined;
+  }
+}
+
+function apiError(status: number, body: string): CompilerUnavailable {
+  const reply = parseBody(body);
+  const code = reply && typeof reply === "object" && "code" in reply ? reply.code : undefined;
+  const message = reply && typeof reply === "object" && "error" in reply && typeof reply.error === "string" ? reply.error : body;
+  const Failure = typeof code === "string" && Object.hasOwn(errors, code) ? errors[code as ErrorCode] : CompilerUnavailable;
+  return new Failure(message.slice(0, 500) || `コンパイラが ${status} を返しました`);
+}
 
 const LANGUAGES_TTL_MS = 5 * 60 * 1000;
 const RETRY_MS = 5000;
@@ -68,7 +73,7 @@ export class CompilerClient {
   async #fetch(): Promise<CompilerLanguage[]> {
     try {
       const { body } = await this.#call("GET", "/v1/languages");
-      const { languages } = JSON.parse(body) as { languages: CompilerLanguage[] };
+      const { languages } = JSON.parse(body) as LanguageList;
       if (!Array.isArray(languages)) throw new CompilerUnavailable("Invalid compiler language list");
       this.#languages = languages;
       this.#refreshAt = Date.now() + LANGUAGES_TTL_MS;
@@ -85,14 +90,14 @@ export class CompilerClient {
     return (await this.#call("GET", `/v1/languages/${language}/guide`)).body;
   }
 
-  async compile(language: string, files: SourceFile[], optimize: "size" | "speed" = "size"): Promise<CompileOutcome> {
+  async compile(language: string, files: SourceFile[], optimize: CompilePayload["optimize"] = "size"): Promise<CompileOutcome> {
     const { body } = await this.#call("POST", "/v1/compile", { language, files, optimize, abi: this.#abi });
-    type Success = Omit<Extract<CompileOutcome, { ok: true }>, "wasm"> & { wasm: string };
-    const res = JSON.parse(body) as Success | Extract<CompileOutcome, { ok: false }>;
+    const res = parseBody(body);
+    if (!isCompileReply(res)) throw new CompilerUnavailable("Invalid compiler response");
     return res.ok ? { ...res, wasm: Buffer.from(res.wasm, "base64") } : res;
   }
 
-  #call(method: string, path: string, payload?: unknown): Promise<{ status: number; body: string }> {
+  #call(method: string, path: string, payload?: CompilePayload): Promise<{ status: number; body: string }> {
     return new Promise((resolve, reject) => {
       const data = payload === undefined ? undefined : JSON.stringify(payload);
       const req = request(
@@ -104,13 +109,7 @@ export class CompilerClient {
             const body = Buffer.concat(chunks).toString("utf8");
             const status = res.statusCode ?? 0;
             if (status === 200) return resolve({ status, body });
-            let message = body;
-            try {
-              message = (JSON.parse(body) as { error?: string }).error ?? body;
-            } catch {
-              // Not JSON: say it as it came.
-            }
-            reject(new CompilerUnavailable(message.slice(0, 500) || `コンパイラが ${status} を返しました`));
+            reject(apiError(status, body));
           });
           res.on("error", reject);
         },

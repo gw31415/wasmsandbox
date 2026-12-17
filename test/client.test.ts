@@ -4,7 +4,12 @@ import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
-import { CompilerClient, CompilerUnavailable } from "wasmsandbox/client";
+import {
+  CompilerClient, CompilerUnavailable, CompilerBadRequest, CompilerTooLarge, CompilerUnknownLanguage, CompilerUnknownApi,
+  CompilerBusy, CompilerNotReady, CompilerSandboxFailed, CompilerInternal,
+} from "wasmsandbox/client";
+
+const report = { language: "alpha", version: "1", cached: false, log: "", durationMs: 12 };
 
 test("a project chooses the ABI and sees only compatible, ready language packs", async (t) => {
   const dir = mkdtempSync(join(tmpdir(), "wasmsandbox-"));
@@ -21,7 +26,7 @@ test("a project chooses the ABI and sees only compatible, ready language packs",
       let body = "";
       for await (const part of req) body += part;
       calls.push(JSON.parse(body));
-      return res.end(JSON.stringify({ ok: true, wasm: "AGFzbQ==", sha256: "test-digest" }));
+      return res.end(JSON.stringify({ ...report, ok: true, wasm: "AGFzbQ==", sha256: "test-digest" }));
     }
     res.writeHead(404).end(JSON.stringify({ error: "no guide" }));
   });
@@ -73,4 +78,52 @@ test("one background request is shared and a transient startup failure retries p
   assert.equal(requests, 2);
   result[0]!.id = "changed";
   assert.equal(client.languages()[0]!.id, "ok");
+});
+
+test("the client maps each error code but preserves untyped, old and future responses", async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), "wasmsandbox-"));
+  const socket = join(dir, "compiler.sock");
+  let status = 503;
+  let body = "";
+  const server = createServer((req, res) => {
+    req.resume();
+    res.writeHead(status).end(body);
+  });
+  t.after(async () => {
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+    rmSync(dir, { recursive: true, force: true });
+  });
+  await new Promise<void>((resolve, reject) => server.once("error", reject).listen(socket, resolve));
+  const client = new CompilerClient(socket);
+  const compile = () => client.compile("alpha", [{ path: "main", content: "" }]);
+  for (const [code, Failure] of [
+    ["bad_request", CompilerBadRequest], ["too_large", CompilerTooLarge],
+    ["unknown_language", CompilerUnknownLanguage], ["unknown_api", CompilerUnknownApi],
+    ["busy", CompilerBusy], ["not_ready", CompilerNotReady],
+    ["sandbox_failed", CompilerSandboxFailed], ["internal", CompilerInternal],
+    [undefined, CompilerUnavailable], ["future", CompilerUnavailable], ["constructor", CompilerUnavailable],
+  ] as const) {
+    body = JSON.stringify({ error: "same message", code });
+    await assert.rejects(compile(), (e) => e instanceof CompilerUnavailable && e.message === "same message" && e.constructor === Failure);
+  }
+  body = "offline";
+  await assert.rejects(compile(), { message: "offline" });
+  status = 200;
+  const diagnostic = { file: "main", line: 1, col: 2, severity: "error", message: "invalid" };
+  const failed = { ...report, ok: false, stage: "compile", diagnostics: [diagnostic] };
+  const compiled = { ...report, ok: true, wasm: "AGFzbQ==" };
+  body = JSON.stringify(failed);
+  assert.deepEqual(await compile(), failed);
+  body = JSON.stringify(compiled);
+  assert.deepEqual(await compile(), { ...compiled, wasm: Buffer.from([0, 97, 115, 109]) });
+  for (const invalid of [
+    null, {}, { ok: true, wasm: "AGFzbQ==" }, { ...compiled, wasm: 1 }, { ...compiled, wasm: "!!!!" },
+    { ...compiled, sha256: null }, { ...compiled, cached: "false" }, { ...failed, stage: "unknown" },
+    { ...failed, diagnostics: [null] }, { ...failed, diagnostics: [{ ...diagnostic, line: "1" }] },
+  ]) {
+    body = JSON.stringify(invalid);
+    await assert.rejects(compile(), CompilerUnavailable);
+  }
+  body = "{";
+  await assert.rejects(compile(), CompilerUnavailable);
 });

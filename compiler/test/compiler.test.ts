@@ -509,3 +509,34 @@ test("the CLI looks for each project's actual root filesystem, not a hard-coded 
     stdio: "pipe",
   }), /rootfs がありません: Debian-13[.]1/);
 });
+
+test("API errors keep the HTTP status and message and identify the failure independently", async (t) => {
+  const { compiler } = setup(async () => assert.fail("not reached"));
+  const socket = join(mkdtempSync(join(root, "errors-")), "c.sock");
+  const server = createApi(compiler);
+  t.after(() => server.close());
+  await new Promise<void>((resolve, reject) => server.once("error", reject).listen(socket, resolve));
+  const post = (body: unknown) => call(socket, "POST", "/v1/compile", body);
+  async function check(reply: ReturnType<typeof call>, status: number, code: string, error: string | RegExp) {
+    const response = await reply;
+    assert.equal(response.status, status);
+    const message = JSON.parse(response.body);
+    assert.equal(message.code, code);
+    if (typeof error === "string") assert.equal(message.error, error);
+    else assert.match(message.error, error);
+  }
+  await check(post({}), 400, "bad_request", "language がありません");
+  await check(post({ language: "missing" }), 400, "unknown_language", /^言語 missing はありません/);
+  await check(call(socket, "GET", "/v1/languages/missing/guide"), 404, "unknown_language", "その言語はありません");
+  await check(call(socket, "GET", "/v1/nothing"), 404, "unknown_api", "そのAPIはありません");
+  await check(post({ language: "c", files: [{ path: "main.c", content: " ".repeat(256 * 1024 + 1) }] }), 400, "too_large", "ソースは合計256KBまでです");
+  await check(post(" ".repeat(2 * 1024 * 1024)), 413, "too_large", "要求は2MBまでです");
+  const valid = { language: "c", files: [{ path: "main.c", content: "" }] };
+  const compile = t.mock.method(compiler, "compile");
+  for (const [Failure, code] of [[Busy, "busy"], [NotReady, "not_ready"], [BoxFailed, "sandbox_failed"]] as const) {
+    compile.mock.mockImplementationOnce(async () => { throw new Failure("unavailable"); });
+    await check(post(valid), 503, code, "unavailable");
+  }
+  compile.mock.mockImplementationOnce(async () => { throw new Error("details"); });
+  await check(post(valid), 500, "internal", "コンパイラの内部エラーです");
+});
