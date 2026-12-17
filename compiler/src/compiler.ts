@@ -2,7 +2,8 @@ import { createHash } from "node:crypto";
 import { existsSync } from "node:fs";
 import { mkdir, mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
-import { type Diagnostic, parseDiagnostics } from "./diagnostics.ts";
+import type { CompileFailure, CompileSuccess } from "../../src/protocol.ts";
+import { parseDiagnostics } from "./diagnostics.ts";
 import { isReady, type Language } from "./languages.ts";
 import { parseCompileRequest, type CompileRequest } from "./request.ts";
 import type { BoxRunner } from "./sandbox.ts";
@@ -15,9 +16,7 @@ import type { BoxRunner } from "./sandbox.ts";
 
 export const MAX_MODULE_BYTES = 8 * 1024 * 1024;
 
-export type CompileResult =
-  | { ok: true; wasm: Buffer; sha256: string; log: string; durationMs: number; cached: boolean; language: string; version: string }
-  | { ok: false; stage: "compile" | "link" | "limit"; diagnostics: Diagnostic[]; log: string; durationMs: number; cached: boolean; language: string; version: string };
+export type CompileResult = (CompileSuccess<Buffer> & { sha256: string }) | CompileFailure;
 
 export interface CompilerPaths {
   toolchains: string;

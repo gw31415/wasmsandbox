@@ -1,3 +1,5 @@
+import type { CompilePayload, SourceFile } from "../../src/protocol.ts";
+export type { SourceFile } from "../../src/protocol.ts";
 import type { Language } from "./languages.ts";
 
 // What a compile request may carry: source files only, at paths the language
@@ -6,26 +8,20 @@ import type { Language } from "./languages.ts";
 
 export const MAX_SOURCE_BYTES = 256 * 1024;
 
-export interface SourceFile {
-  path: string;
-  content: string;
-}
-
-export interface CompileRequest {
+export interface CompileRequest extends Required<Omit<CompilePayload, "language">> {
   language: Language;
-  files: SourceFile[];
-  abi: string;
-  optimize: "size" | "speed";
 }
 
 export class RequestError extends Error {}
+export class UnknownLanguage extends RequestError {}
+export class SourceTooLarge extends RequestError {}
 
 export function parseCompileRequest(body: unknown, languages: Map<string, Language>): CompileRequest {
   if (!body || typeof body !== "object") throw new RequestError("JSON のオブジェクトを送ってください");
   const b = body as Record<string, unknown>;
   if (typeof b.language !== "string") throw new RequestError("language がありません");
   const language = languages.get(b.language);
-  if (!language) throw new RequestError(`言語 ${b.language} はありません(使えるもの: ${[...languages.keys()].join(", ")})`);
+  if (!language) throw new UnknownLanguage(`言語 ${b.language} はありません(使えるもの: ${[...languages.keys()].join(", ")})`);
   const abi = b.abi === undefined ? language.abi[0] : b.abi;
   if (typeof abi !== "string" || !language.abi.includes(abi)) throw new RequestError(`abi ${String(abi)} には対応していません(${language.abi.join(", ")})`);
   const optimize = b.optimize === undefined ? "size" : b.optimize;
@@ -43,7 +39,7 @@ export function parseCompileRequest(body: unknown, languages: Map<string, Langua
     if (seen.has(path)) throw new RequestError(`${path} が二度あります`);
     seen.add(path);
     total += Buffer.byteLength(file.content);
-    if (total > MAX_SOURCE_BYTES) throw new RequestError(`ソースは合計${MAX_SOURCE_BYTES / 1024}KBまでです`);
+    if (total > MAX_SOURCE_BYTES) throw new SourceTooLarge(`ソースは合計${MAX_SOURCE_BYTES / 1024}KBまでです`);
     files.push({ path, content: file.content });
   }
   if (!language.entry.some((e) => seen.has(e))) throw new RequestError(`${language.entry.join(" か ")} が要ります`);
