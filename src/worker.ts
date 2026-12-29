@@ -25,7 +25,7 @@ export interface WorkerInput {
 
 export type WorkerMessage =
   | { type: "call"; request: string }
-  | { type: "done"; exitCode: number; stdout: Uint8Array; stderr: Uint8Array; error?: string };
+  | { type: "done"; exitCode: number; stdout: Uint8Array<ArrayBuffer>; stderr: Uint8Array<ArrayBuffer>; error?: string };
 
 const ERRNO = { SUCCESS: 0, BADF: 8, INVAL: 28, NOSYS: 52 } as const;
 
@@ -38,7 +38,7 @@ class Exit extends Error {
 }
 
 class Output {
-  readonly #chunks: Uint8Array[] = [];
+  #buffer?: Uint8Array<ArrayBuffer>;
   #size = 0;
   readonly #max: number;
   readonly #label: string;
@@ -54,15 +54,29 @@ class Output {
       data = data.subarray(0, Math.max(0, this.#max - this.#size));
     }
     if (data.length === 0) return;
-    this.#chunks.push(data.slice());
+    // Snapshot guest memory now. Most programs write once, but small writes
+    // should not leave one live allocation per chunk until the run finishes.
+    if (!this.#buffer) {
+      this.#buffer = new Uint8Array(data);
+    } else {
+      const end = this.#size + data.length;
+      if (end > this.#buffer.length) {
+        const capacity = Math.min(this.#max, Math.max(end, 4096, this.#buffer.length * 2));
+        const next = new Uint8Array(capacity);
+        next.set(this.#buffer);
+        this.#buffer = next;
+      }
+      this.#buffer.set(data, this.#size);
+    }
     this.#size += data.length;
   }
-  bytes(): Uint8Array {
-    return Buffer.concat(this.#chunks);
+  bytes(): Uint8Array<ArrayBuffer> {
+    if (!this.#buffer) return new Uint8Array();
+    return this.#size === this.#buffer.length ? this.#buffer : this.#buffer.slice(0, this.#size);
   }
 }
 
-function run(input: WorkerInput): WorkerMessage {
+function run(input: WorkerInput): Extract<WorkerMessage, { type: "done" }> {
   const { module, stdin, port } = input;
   const flag = new Int32Array(input.signal);
   const stdout = new Output(input.maxStdout, "標準出力", false);
@@ -228,7 +242,12 @@ function run(input: WorkerInput): WorkerMessage {
 
 parentPort!.on("message", (input: WorkerInput) => {
   try {
-    input.port.postMessage(run(input));
+    const done = run(input);
+    // Output owns both exact-sized buffers. Never transfer guest memory or a pooled Node Buffer.
+    const transfer = [];
+    if (done.stdout.byteLength) transfer.push(done.stdout.buffer);
+    if (done.stderr.byteLength) transfer.push(done.stderr.buffer);
+    input.port.postMessage(done, transfer);
   } finally {
     input.port.close();
   }

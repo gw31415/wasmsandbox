@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { createSandbox, MAX_MEMORY_PAGES, MAX_MODULE_BYTES, ModuleRejected } from "wasmsandbox";
+import { createSandbox, MAX_MEMORY_PAGES, MAX_MODULE_BYTES, MAX_STDOUT, ModuleRejected } from "wasmsandbox";
 const sandbox = createSandbox();
 const { prepare: prepareModule } = sandbox;
 
@@ -69,6 +69,48 @@ test("checks uploads and caps their memory", async () => {
   await rejects({ types: [[[], []]], imports: [["env", "open", 0]], memory: [1], funcs: [[0, []]], exports: [["_start", 0, 1], ["memory", 2, 0]] }, /env\.open/);
   await rejects({ types: [[[], []]], memory: [1], funcs: [[0, []]], exports: [["main", 0, 0], ["memory", 2, 0]] }, /_start/);
   await assert.rejects(prepareModule(Buffer.from("not wasm")), /Wasmのバイナリではありません/);
+});
+
+/** Reuse the guest's scratch area for every write. */
+async function printChunks(...writes: [fd: number, size: number, byte: number][]) {
+  const length = Math.max(0, ...writes.map(([, size]) => size));
+  const { module } = await prepareModule(wasm({
+    types: [[[I32, I32, I32, I32], [I32]], [[], []]],
+    imports: [["wasi_snapshot_preview1", "fd_write", 0]],
+    memory: [Math.ceil((1024 + length) / 65536)],
+    funcs: [[1, [
+      ...i32(512), ...i32(1024), 0x36, 2, 0,
+      ...writes.flatMap(([fd, size, byte]) => [
+        ...i32(1024), ...i32(byte), ...i32(size), 0xfc, 11, 0, // memory.fill
+        ...i32(516), ...i32(size), 0x36, 2, 0,
+        ...i32(fd), ...i32(512), ...i32(1), ...i32(600), 0x10, 0, 0x1a,
+      ]),
+    ]]],
+    exports: [["_start", 0, 1], ["memory", 2, 0]],
+  }));
+  return sandbox.run(module);
+}
+
+test("output snapshots each write and owns only the bytes returned", async () => {
+  const first = await printChunks([1, 3, 65], [1, 0, 0], [2, 1, 88], [1, 2, 66]);
+  const second = await printChunks([1, 5, 90]);
+  second.stdout.fill(0);
+  assert.ok(Buffer.isBuffer(first.stdout));
+  assert.equal(first.stdout.toString(), "AAABB");
+  assert.deepEqual(first.logs, ["X"]);
+  assert.equal(first.stdout.buffer.byteLength, 5);
+  assert.equal(second.stdout.buffer.byteLength, 5);
+  assert.equal((await printChunks()).stdout.length, 0);
+});
+
+test("stdout rejects overflow while stderr truncates at its byte limit", async () => {
+  const full = await printChunks([1, 1, 0xff], [1, MAX_STDOUT - 1, 0x80]);
+  assert.equal(full.stdout.length, MAX_STDOUT);
+  assert.equal(full.stdout[0], 0xff);
+  assert.equal(full.stdout.at(-1), 0x80);
+  await assert.rejects(printChunks([1, MAX_STDOUT, 0], [1, 1, 0]), /標準出力は4194304バイトまで/);
+  const truncated = await printChunks([2, 65534, 65], [2, 1, 10], [2, 32, 66], [2, 1, 67]);
+  assert.deepEqual(truncated.logs, ["A".repeat(2000), "B"]);
 });
 
 /** A module that sends `request` through host.call and prints the answer. */

@@ -118,13 +118,14 @@ async function executeIn(task: Task, timeUp: () => Error): Promise<Execution> {
     });
     healthy = true;
     if (done.error) throw new Error(done.error);
-    const logs = new TextDecoder()
+    const logs = done.stderr.length === 0 ? [] : new TextDecoder()
       .decode(done.stderr)
       .split("\n")
       .filter((l) => l.trim())
       .slice(0, MAX_LOG_LINES)
       .map((l) => l.slice(0, MAX_LOG_LINE));
-    return { exitCode: done.exitCode, stdout: Buffer.from(done.stdout), logs };
+    const stdout = Buffer.from(done.stdout.buffer, done.stdout.byteOffset, done.stdout.byteLength);
+    return { exitCode: done.exitCode, stdout, logs };
   } finally {
     port1.close();
     // A thread that ran out of time (or broke) is thrown away; one that finished waits for the next run.
